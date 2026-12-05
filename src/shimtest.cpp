@@ -1,11 +1,15 @@
-// Offline check: feed the original shader to Apple's converter directly (expected: error 19)
-// and through the shim (expected: compiles).
+// Offline check: feed the original shader to Apple's converter directly (expected: SIGABRT
+// on build 26581806+ or error 19 on build 25201480) and through the shim (expected: compiles).
 // usage: shimtest <original.dxbc> <path/to/libmetalirconverter_real.dylib>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <string>
 #include <vector>
+
 struct IRObject; struct IRCompiler; struct IRError;
 extern "C" {
 IRCompiler* IRCompilerCreate(void);
@@ -45,10 +49,28 @@ int main(int argc, char** argv) {
     void* h = dlopen(argv[2], RTLD_NOW);
     if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
     auto real = (IRObject* (*)(const char*, unsigned long))dlsym(h, "_Z22IRObjectCreateFromDXILPKcm");
-    unsigned direct = compile(real(orig.data(), orig.size()));
+
+    // Run direct test in a child process because build 26581806+ triggers SIGABRT in the stock converter.
+    int direct_sig = 0;
+    unsigned direct = 0;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) { dup2(devnull, 2); close(devnull); }
+        _exit((int)compile(real(orig.data(), orig.size())));
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    if (WIFSIGNALED(st)) direct_sig = WTERMSIG(st);
+    else if (WIFEXITED(st)) direct = (unsigned)WEXITSTATUS(st);
+
     unsigned shimmed = compile(IRObjectCreateFromDXIL(orig.data(), orig.size()));
-    printf("original shader, Apple converter directly: %s (code %u)\n", direct ? "FAILED" : "compiled", direct);
+    if (direct_sig)
+        printf("original shader, Apple converter directly: CRASHED (signal %d)\n", direct_sig);
+    else
+        printf("original shader, Apple converter directly: %s (code %u)\n", direct ? "FAILED" : "compiled", direct);
     printf("original shader, through the shim:         %s (code %u)\n", shimmed ? "FAILED" : "compiled", shimmed);
-    if (direct == 0) printf("note: the stock converter now accepts this shader; you may not need the shim.\n");
+    if (!direct_sig && direct == 0)
+        printf("note: the stock converter now accepts this shader; you may not need the shim.\n");
     return shimmed ? 1 : 0;
 }

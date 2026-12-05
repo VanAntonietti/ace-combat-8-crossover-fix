@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Find ACE COMBAT 8's FP64 compute shader in D3DMetal's bytecode cache.
+"""Extract candidate ACE COMBAT 8 compute shaders from D3DMetal's bytecode cache.
 
-D3DMetal keeps every DXIL container the game has handed it in
+D3DMetal keeps every DXIL container the game has handed it in:
   $(getconf DARWIN_USER_CACHE_DIR)d3dm/AceCombat8.exe/shaders.cache/*/bytecode_cache.bin
-This scans that file for DXBC containers, and writes out the compute shader(s) whose
-feature flags (SFI0) include double-precision floats.
+
+This scans that file for compute shaders whose SFI0 feature flags indicate either:
+  - FP64 / doubles (bit 0x1, older game builds such as 25201480), or
+  - Wave ops + 64-bit integer ops (bits 0xC000, build 26581806+ where TraceTilesClassifyCS
+    triggers D3DMetal's fatal 'Unsupported 64bit wave op' abort).
 
 usage: extract_shader.py <out_dir> [cache_file ...]
 """
 import glob, mmap, os, struct, subprocess, sys
 
 DOUBLES = 0x1
+WAVE_OPS = 0x4000
+INT64_OPS = 0x8000
 COMPUTE = 5
 
 
@@ -43,15 +48,21 @@ def containers(m):
 
 
 def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
     out_dir = sys.argv[1]
     files = sys.argv[2:]
     if not files:
         cache = subprocess.check_output(["getconf", "DARWIN_USER_CACHE_DIR"]).decode().strip()
         files = glob.glob(os.path.join(cache, "d3dm", "AceCombat8.exe", "shaders.cache", "*", "bytecode_cache.bin"))
     if not files:
-        sys.exit("No D3DMetal shader cache for AceCombat8.exe found. Launch the game once (to the main menu), quit, and retry.")
-    os.makedirs(out_dir, exist_ok=True)
-    found, seen, total_cs = [], set(), 0
+        sys.exit("No D3DMetal shader cache for AceCombat8.exe found. Launch the game once (even if it hangs on a black screen), quit, and retry.")
+    cand_dir = os.path.join(out_dir, "candidates")
+    os.makedirs(cand_dir, exist_ok=True)
+    for old in glob.glob(os.path.join(cand_dir, "*.dxbc")):
+        os.remove(old)
+
+    seen, total_cs, n_fp64, n_wave64 = set(), 0, 0, 0
     for path in files:
         with open(path, "rb") as f:
             m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
@@ -59,22 +70,27 @@ def main():
                 if kind != COMPUTE:
                     continue
                 total_cs += 1
-                if flags & DOUBLES:
-                    blob = m[off:off + size]
-                    digest = blob[4:20].hex()
-                    if digest in seen:
-                        continue
-                    seen.add(digest)
-                    name = os.path.join(out_dir, "fp64_%d.dxbc" % len(found))
-                    with open(name, "wb") as o:
-                        o.write(blob)
-                    found.append(name)
-    print("scanned %d compute shaders, %d use FP64" % (total_cs, len(found)))
-    for name in found:
-        print(name)
-    if not found:
-        sys.exit("No FP64 compute shader in the cache. Either the game has not been launched yet, "
-                 "or the game/CrossOver has been updated and no longer needs this fix.")
+                is_fp64 = bool(flags & DOUBLES)
+                is_wave64 = (flags & (WAVE_OPS | INT64_OPS)) == (WAVE_OPS | INT64_OPS)
+                if not (is_fp64 or is_wave64):
+                    continue
+                blob = m[off:off + size]
+                digest = blob[4:20].hex()
+                if digest in seen:
+                    continue
+                seen.add(digest)
+                if is_fp64:
+                    n_fp64 += 1
+                if is_wave64:
+                    n_wave64 += 1
+                name = os.path.join(cand_dir, "%s.dxbc" % digest)
+                with open(name, "wb") as o:
+                    o.write(blob)
+
+    print("scanned %d compute shaders (%d FP64, %d wave+int64 candidates)" % (total_cs, n_fp64, n_wave64))
+    if not seen:
+        sys.exit("No FP64 or wave+int64 compute shaders found in D3DMetal's cache. "
+                 "Either the game has not been launched yet, or the shader no longer needs this fix.")
 
 
 if __name__ == "__main__":

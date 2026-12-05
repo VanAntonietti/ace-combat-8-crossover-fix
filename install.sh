@@ -15,6 +15,8 @@ case "${1:-status}" in
     [[ -f $HERE/build/libmetalirconverter.dylib ]] || { print "Run ./build.sh first."; exit 1 }
     running && { print "The game is running. Quit it first."; exit 1 }
     if ! is_shim; then cp -p "$RES/libmetalirconverter.dylib" "$BK" || exit 1; fi
+    # Remove targets before copying so Rosetta gets fresh inodes instead of stale AOT signatures.
+    rm -f "$RES/libmetalirconverter_real.dylib" "$RES/libmetalirconverter.dylib" &&
     cp "$HERE/build/libmetalirconverter_real.dylib" "$RES/libmetalirconverter_real.dylib" &&
     cp "$HERE/build/libmetalirconverter.dylib" "$RES/libmetalirconverter.dylib" &&
     print "Installed. Start the game; ~/Library/Logs/ac8-d3dmetal-shim.log should gain a 'substituted' line." ;;
@@ -22,7 +24,8 @@ case "${1:-status}" in
     is_shim || { print "Not installed."; exit 0 }
     running && { print "The game is running. Quit it first."; exit 1 }
     [[ -f $BK ]] || { print "Stock converter backup missing ($BK). Reinstall CrossOver to restore it."; exit 1 }
-    cp -p "$BK" "$RES/libmetalirconverter.dylib" && rm -f "$RES/libmetalirconverter_real.dylib" &&
+    rm -f "$RES/libmetalirconverter.dylib" "$RES/libmetalirconverter_real.dylib" &&
+    cp -p "$BK" "$RES/libmetalirconverter.dylib" &&
     print "Stock converter restored." ;;
   status)
     is_shim && print "Shim installed." || print "Stock converter (shim not installed)." ;;
