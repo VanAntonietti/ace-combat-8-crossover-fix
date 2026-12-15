@@ -3,10 +3,10 @@
 and emit the shim's C headers.
 
 usage:
-  patch_shader.py ir <in.ll> <out.ll>                          patch DXIL LLVM IR
-  patch_shader.py headers <orig.dxbc> <fixed.dxbc> <out_dir>   write orig_ids.h / fixed_blob.h
+  patch_shader.py ir <in.ll> <out.ll>                                      patch DXIL LLVM IR
+  patch_shader.py headers <out_dir> <orig.dxbc> <fixed.dxbc> [...]         write patches.h
 """
-import re, struct, sys
+import os, re, struct, sys
 
 ENTRY = "TraceTilesClassifyCS"
 DOUBLES = 0x1
@@ -118,28 +118,46 @@ def carray(b):
     return ",".join("0x%02x" % x for x in b)
 
 
-def headers(orig, fixed, out_dir):
-    o, f = open(orig, "rb").read(), open(fixed, "rb").read()
-    if sfi0(f) & DOUBLES:
-        sys.exit("The reassembled shader still uses FP64; refusing to continue.")
-    if (sfi0(f) & INT64_OPS) and not (sfi0(o) & DOUBLES):
-        # Not fatal if another benign i64 exists, but warn; shimtest verifies compilation.
-        pass
-    with open(out_dir + "/orig_ids.h", "w") as h:
-        h.write("static const unsigned char kOrigDigest[16]={%s};\n" % carray(o[4:20]))
-        h.write("static const unsigned char kOrigHash[16]={%s};\n" % carray(hash_part(o)))
-        h.write("static const unsigned long kOrigSize=%d;\n" % len(o))
-    with open(out_dir + "/fixed_blob.h", "w") as h:
-        h.write("static const unsigned char kFixedShader[]={%s};\n" % carray(f))
-        h.write("static const unsigned long kFixedShaderLen=%d;\n" % len(f))
-    print("original: %d bytes, digest %s (SFI0=0x%x); fixed: %d bytes (SFI0=0x%x)"
-          % (len(o), o[4:20].hex(), sfi0(o), len(f), sfi0(f)))
+def headers(out_dir, pairs):
+    blobs, rows = [], []
+    for idx, (orig_path, fixed_path) in enumerate(pairs):
+        o, f = open(orig_path, "rb").read(), open(fixed_path, "rb").read()
+        if sfi0(f) & DOUBLES:
+            sys.exit("The reassembled shader (%s) still uses FP64; refusing to continue." % fixed_path)
+        odigest = o[4:20]
+        has_digest = 1 if any(odigest) else 0
+        hpart = hash_part(o)
+        has_hash = 1 if any(hpart) else 0
+        digest_hex = odigest.hex()
+        blobs.append("static const unsigned char kFixedShader_%d[]={%s};\n" % (idx, carray(f)))
+        rows.append(
+            "  {{%s},{%s},%dUL,%d,%d,kFixedShader_%d,%dUL,\"%s\"}"
+            % (carray(odigest), carray(hpart), len(o), has_digest, has_hash, idx, len(f), digest_hex)
+        )
+        print("patch %d: original %d bytes, digest %s (SFI0=0x%x); fixed %d bytes (SFI0=0x%x)"
+              % (idx + 1, len(o), digest_hex, sfi0(o), len(f), sfi0(f)))
+    with open(os.path.join(out_dir, "patches.h"), "w") as h:
+        h.write("struct ShaderPatch {\n"
+                "  unsigned char orig_digest[16];\n"
+                "  unsigned char orig_hash[16];\n"
+                "  unsigned long orig_size;\n"
+                "  int has_digest;\n"
+                "  int has_hash;\n"
+                "  const unsigned char* fixed_data;\n"
+                "  unsigned long fixed_size;\n"
+                "  const char* digest_hex;\n"
+                "};\n")
+        for b in blobs:
+            h.write(b)
+        h.write("static const ShaderPatch kPatches[] = {\n%s\n};\n" % ",\n".join(rows))
+        h.write("static const unsigned long kPatchCount = %dUL;\n" % len(rows))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 4 and sys.argv[1] == "ir":
+    if len(sys.argv) == 4 and sys.argv[1] == "ir":
         patch_ir(sys.argv[2], sys.argv[3])
-    elif len(sys.argv) >= 5 and sys.argv[1] == "headers":
-        headers(sys.argv[2], sys.argv[3], sys.argv[4])
+    elif len(sys.argv) >= 5 and sys.argv[1] == "headers" and (len(sys.argv) - 3) % 2 == 0:
+        args = sys.argv[3:]
+        headers(sys.argv[2], [(args[i], args[i + 1]) for i in range(0, len(args), 2)])
     else:
         sys.exit(__doc__)

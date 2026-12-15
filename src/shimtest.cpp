@@ -1,6 +1,6 @@
-// Offline check: feed the original shader to Apple's converter directly (expected: SIGABRT
+// Offline check: feed each original shader to Apple's converter directly (expected: SIGABRT
 // on build 26581806+ or error 19 on build 25201480) and through the shim (expected: compiles).
-// usage: shimtest <original.dxbc> <path/to/libmetalirconverter_real.dylib>
+// usage: shimtest <path/to/libmetalirconverter_real.dylib> <original_1.dxbc> [...]
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -44,33 +44,46 @@ static unsigned compile(IRObject* in) {  // 0 = ok, otherwise the converter's er
 }
 
 int main(int argc, char** argv) {
-    if (argc < 3) { fprintf(stderr, "usage: shimtest <original.dxbc> <libmetalirconverter_real.dylib>\n"); return 2; }
-    auto orig = slurp(argv[1]);
-    void* h = dlopen(argv[2], RTLD_NOW);
+    if (argc < 3) {
+        fprintf(stderr, "usage: shimtest <libmetalirconverter_real.dylib> <original.dxbc> [...]\n");
+        return 2;
+    }
+    void* h = dlopen(argv[1], RTLD_NOW);
     if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
     auto real = (IRObject* (*)(const char*, unsigned long))dlsym(h, "_Z22IRObjectCreateFromDXILPKcm");
 
-    // Run direct test in a child process because build 26581806+ triggers SIGABRT in the stock converter.
-    int direct_sig = 0;
-    unsigned direct = 0;
-    pid_t pid = fork();
-    if (pid == 0) {
-        int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) { dup2(devnull, 2); close(devnull); }
-        _exit((int)compile(real(orig.data(), orig.size())));
-    }
-    int st = 0;
-    waitpid(pid, &st, 0);
-    if (WIFSIGNALED(st)) direct_sig = WTERMSIG(st);
-    else if (WIFEXITED(st)) direct = (unsigned)WEXITSTATUS(st);
+    int failed = 0;
+    int total = argc - 2;
+    for (int i = 2; i < argc; i++) {
+        auto orig = slurp(argv[i]);
+        if (total > 1) {
+            printf("--- variant %d/%d (%s) ---\n", i - 1, total, argv[i]);
+            fflush(stdout);
+        }
 
-    unsigned shimmed = compile(IRObjectCreateFromDXIL(orig.data(), orig.size()));
-    if (direct_sig)
-        printf("original shader, Apple converter directly: CRASHED (signal %d)\n", direct_sig);
-    else
-        printf("original shader, Apple converter directly: %s (code %u)\n", direct ? "FAILED" : "compiled", direct);
-    printf("original shader, through the shim:         %s (code %u)\n", shimmed ? "FAILED" : "compiled", shimmed);
-    if (!direct_sig && direct == 0)
-        printf("note: the stock converter now accepts this shader; you may not need the shim.\n");
-    return shimmed ? 1 : 0;
+        // Run direct test in a child process because build 26581806+ triggers SIGABRT in the stock converter.
+        int direct_sig = 0;
+        unsigned direct = 0;
+        pid_t pid = fork();
+        if (pid == 0) {
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) { dup2(devnull, 2); close(devnull); }
+            _exit((int)compile(real(orig.data(), orig.size())));
+        }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        if (WIFSIGNALED(st)) direct_sig = WTERMSIG(st);
+        else if (WIFEXITED(st)) direct = (unsigned)WEXITSTATUS(st);
+
+        unsigned shimmed = compile(IRObjectCreateFromDXIL(orig.data(), orig.size()));
+        if (direct_sig)
+            printf("original shader, Apple converter directly: CRASHED (signal %d)\n", direct_sig);
+        else
+            printf("original shader, Apple converter directly: %s (code %u)\n", direct ? "FAILED" : "compiled", direct);
+        printf("original shader, through the shim:         %s (code %u)\n", shimmed ? "FAILED" : "compiled", shimmed);
+        if (!direct_sig && direct == 0)
+            printf("note: the stock converter now accepts this shader; you may not need the shim.\n");
+        if (shimmed) failed = 1;
+    }
+    return failed;
 }

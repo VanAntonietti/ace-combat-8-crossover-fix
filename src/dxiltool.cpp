@@ -5,6 +5,7 @@
 //   dxiltool dis  <libdxcompiler.dylib> <in.dxbc> <out.ll>
 //   dxiltool asm  <libdxcompiler.dylib> <in.ll>   <out.dxbc>
 //   dxiltool scan <libdxcompiler.dylib> <dir_of_dxbc>   (prints paths defining TraceTilesClassifyCS)
+#include <algorithm>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <stdint.h>
@@ -144,6 +145,7 @@ int main(int argc, char** argv) {
         if (create(CLSID_DxcCompiler, IID_IDxcCompiler, (void**)&comp) < 0 || !comp) return 1;
         DIR* d = opendir(argv[3]);
         if (!d) { perror(argv[3]); return 2; }
+        std::vector<std::string> hits;
         struct dirent* ent;
         while ((ent = readdir(d)) != nullptr) {
             size_t len = strlen(ent->d_name);
@@ -156,14 +158,17 @@ int main(int argc, char** argv) {
             if (comp->Disassemble(blob, &out) >= 0 && out) {
                 const char* txt = (const char*)out->GetBufferPointer();
                 size_t sz = out->GetBufferSize();
-                if (memmem(txt, sz, "dx.op.waveActiveOp.i64", 22) || memmem(txt, sz, "define void @TraceTilesClassifyCS()", 35)) {
-                    printf("%s\n", path.c_str());
+                if (memmem(txt, sz, "define void @TraceTilesClassifyCS()", 35) &&
+                    memmem(txt, sz, "dx.op.waveActiveOp.i64", 22)) {
+                    hits.push_back(path);
                 }
                 out->Release();
             }
             blob->Release();
         }
         closedir(d);
+        std::sort(hits.begin(), hits.end());
+        for (const auto& p : hits) printf("%s\n", p.c_str());
         return 0;
     }
 

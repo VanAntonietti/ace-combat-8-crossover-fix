@@ -16,7 +16,7 @@ Works on the one setup it was built on. Please report results for others in the 
 |---|---|
 | Mac | M5 Pro, macOS 27.0 |
 | CrossOver | 26.3 (D3DMetal 3.0) |
-| Game | Steam builds 25201480 and 26581806 |
+| Game | Steam builds 25201480, 26581806, and 27079173 |
 
 Known issue: one freeze followed by the game's "unexpected error (Error 01)" was seen once during
 earlier testing, when focus was switched to another app in the middle of a cutscene. It has not
@@ -42,12 +42,12 @@ Details and evidence: [docs/ANALYSIS.md](docs/ANALYSIS.md).
 
 ## What this does
 
-`build.sh` finds `TraceTilesClassifyCS` in D3DMetal's cache on your Mac, disassembles its DXIL
-LLVM IR using CrossOver's bundled `libdxcompiler.dylib`, patches the 64-bit wave op (and FP64 on
-older builds) to 32-bit (`dx.op.waveActiveOp.i32` + `sitofp i32 -> float`), and reassembles it
-natively. It then builds a small pass-through library that sits in front of Apple's converter and
-swaps in the corrected shader when D3DMetal asks for that one. Every other shader is passed through
-untouched.
+`build.sh` finds every cached `TraceTilesClassifyCS` variant in D3DMetal's cache on your Mac,
+disassembles its DXIL LLVM IR using CrossOver's bundled `libdxcompiler.dylib`, patches the 64-bit
+wave op (and FP64 on older builds) to 32-bit (`dx.op.waveActiveOp.i32` + `sitofp i32 -> float`),
+and reassembles it natively. It then builds a small pass-through library that sits in front of
+Apple's converter and swaps in the corrected shader only when `AceCombat8.exe` asks for
+`TraceTilesClassifyCS`. Every other game and shader passes through untouched.
 
 - No game files are modified.
 - No external downloads or Wine invocations are required during the build.
@@ -95,13 +95,20 @@ Start the game. `~/Library/Logs/ac8-d3dmetal-shim.log` gets a
   `CrossOver.app/.../D3DMetal.framework/Versions/A/Resources/`, and the stock converter is backed
   up in `build/`. While installed, `codesign --verify` on CrossOver.app fails. If macOS ever
   refuses to open CrossOver, run the uninstall, or reinstall CrossOver.
+- **Upgrading from an earlier version of this fix.** Quit the game, run `git pull`, and run
+  `./build.sh`. When a previous shim is already installed, `build.sh` reverts CrossOver to the
+  stock converter first, builds the updated shim, and installs the new shim automatically.
 - **CrossOver updates remove it.** Run `./build.sh && ./install.sh install` again afterwards.
 - **Game updates may break it.** If the developer changes that shader, the screen goes black
   again; launch the game once so D3DMetal caches the new bytecode, quit it, and rerun `./build.sh`
-  and `./install.sh install`. If the build says `TraceTilesClassifyCS` was not found, the game or
-  CrossOver has probably fixed the problem and you should uninstall.
-- **It affects every D3DMetal game** in the sense that all shaders now pass through the shim, but
-  it only acts on this one shader, matched by hash.
+  (which reinstalls automatically if the shim was already installed, or run `./install.sh install`).
+  If the build says `TraceTilesClassifyCS` was not found, the game or CrossOver has probably fixed
+  the problem and you should uninstall.
+- **Other games are bypassed, not patched.** CrossOver shares one `D3DMetal.framework` across all
+  bottles rather than keeping a copy per bottle, so every D3DMetal process loads the library. The
+  shim checks `getprogname()` for `AceCombat8.exe` and matches `TraceTilesClassifyCS` by hash, so
+  other games bypass the shader matcher immediately. If you ever suspect interference with another
+  D3DMetal game, run `./install.sh uninstall` to restore the stock converter.
 - **Use at your own risk.** Not affiliated with Bandai Namco, CodeWeavers, Apple or Microsoft.
 
 ## Optional: hide the "AMD graphics driver has known issues" popup
@@ -117,6 +124,14 @@ printf '[SystemSettings]\nr.WarnOfBadDrivers=0\n' > "$CFG/Engine.ini" && chflags
 
 ## Troubleshooting
 
+- `error: multiple matching shaders found; this build only knows how to patch one.` when D3DMetal's
+  cache still holds shaders from an earlier AC8 build: fixed; run `git pull` and `./build.sh` (which
+  now patches all cached `TraceTilesClassifyCS` variants). To clear D3DMetal's shader cache for
+  `AceCombat8.exe` manually, run:
+  ```sh
+  rm -r "$(getconf DARWIN_USER_CACHE_DIR)d3dm/AceCombat8.exe/shaders.cache"
+  ```
+  Then launch and close the game once to rebuild the cache, and rerun `./build.sh`.
 - `error: shim installed but real converter missing` on a fresh CrossOver: this was a bug in
   `build.sh` (it always believed the fix was already installed). Fixed on 2026-10-01; run
   `git pull` and build again.
