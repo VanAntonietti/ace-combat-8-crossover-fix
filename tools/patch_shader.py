@@ -12,8 +12,10 @@ ENTRY = "TraceTilesClassifyCS"
 DOUBLES = 0x1
 DOUBLE_EXT = 0x20
 INT64_OPS = 0x8000
-IR_DOUBLES = 0x1
-IR_DOUBLE_EXT = 0x20
+# Shader flags in the !dx.entryPoints property list (DXIL ShaderFlags bit order), which differ from
+# the SFI0 container bits above: bit 2 = EnableDoublePrecision, bit 6 = EnableDoubleExtensions.
+IR_DOUBLES = 0x4
+IR_DOUBLE_EXT = 0x40
 IR_INT64_OPS = 0x100000
 
 
@@ -22,8 +24,12 @@ def patch_ir(in_path, out_path):
     if ("define void @%s()" % ENTRY) not in ll:
         sys.exit("Target shader is not %s; the game has changed and this fix does not apply as-is." % ENTRY)
 
+    # Value names are numbered (%89) in stripped shaders, but named (%WaveActiveOp1610) in shaders
+    # that still carry debug info, whose lines also end in ", !dbg !N ; comment".
+    V = r"%[-\w.$]+"
+    TAIL = r"([^\n]*)"
     m = re.search(
-        r"^(  %(\d+) = )call i64 @dx\.op\.waveActiveOp\.i64\(i32 119, i64 1, i8 0, i8 0\)(.*)$",
+        rf"^(  ({V}) = )call i64 @dx\.op\.waveActiveOp\.i64\(i32 119, i64 1, i8 0, i8 0\){TAIL}$",
         ll,
         re.M,
     )
@@ -31,16 +37,16 @@ def patch_ir(in_path, out_path):
         sys.exit("Expected 'call i64 @dx.op.waveActiveOp.i64(i32 119, i64 1, i8 0, i8 0)' in %s; "
                  "the shader has changed or is already fixed." % ENTRY)
 
-    reg = m.group(2)
+    reg = re.escape(m.group(2))
     ll = ll[:m.start()] + "%scall i32 @dx.op.waveActiveOp.i32(i32 119, i32 1, i8 0, i8 0)%s" % (m.group(1), m.group(3)) + ll[m.end():]
 
     # Case 1 (build 26581806+): sitofp i64 %reg to float
-    m_f32 = re.search(rf"^(  %\d+ = )sitofp i64 %{reg} to float$", ll, re.M)
-    # Case 2 (build 25201480): sitofp i64 %reg to double -> fmul double 0.3 -> fptrunc double to float
+    m_f32 = re.search(rf"^(  {V} = )sitofp i64 {reg} to float{TAIL}$", ll, re.M)
+    # Case 2 (builds 25201480, 26002268): sitofp i64 %reg to double -> fmul double 0.3 -> fptrunc double to float
     m_f64 = re.search(
-        rf"^(  %(\d+) = )sitofp i64 %{reg} to double\n"
-        r"(  %(\d+) = )fmul[^\n]* double %\2, [^\n]+\n"
-        r"(  %\d+ = )fptrunc double %\4 to float$",
+        rf"^(  ({V}) = )sitofp i64 {reg} to double{TAIL}\n"
+        rf"(  ({V}) = )fmul[^\n]* double \2, [^,\n]+{TAIL}\n"
+        rf"(  {V} = )fptrunc double \5 to float{TAIL}$",
         ll,
         re.M,
     )
@@ -48,15 +54,17 @@ def patch_ir(in_path, out_path):
     clear_ir_flags = 0
     if m_f32:
         mode = "64-bit wave op -> 32-bit"
-        ll = ll[:m_f32.start()] + "%ssitofp i32 %%%s to float" % (m_f32.group(1), reg) + ll[m_f32.end():]
+        ll = ll[:m_f32.start()] + "%ssitofp i32 %s to float%s" % (m_f32.group(1), m.group(2), m_f32.group(2)) + ll[m_f32.end():]
         clear_ir_flags = IR_INT64_OPS
     elif m_f64:
         mode = "FP64 + 64-bit wave op -> float32 + 32-bit"
         rep = (
-            "%ssitofp i32 %%%s to float\n"
-            "%sfmul fast float %%%s, 0x3FD3333340000000\n"
-            "%sfadd fast float %%%s, 0.000000e+00"
-            % (m_f64.group(1), reg, m_f64.group(3), m_f64.group(2), m_f64.group(5), m_f64.group(4))
+            "%ssitofp i32 %s to float%s\n"
+            "%sfmul fast float %s, 0x3FD3333340000000%s\n"
+            "%sfadd fast float %s, 0.000000e+00%s"
+            % (m_f64.group(1), m.group(2), m_f64.group(3),
+               m_f64.group(4), m_f64.group(2), m_f64.group(6),
+               m_f64.group(7), m_f64.group(5), m_f64.group(8))
         )
         ll = ll[:m_f64.start()] + rep + ll[m_f64.end():]
         clear_ir_flags = IR_DOUBLES | IR_DOUBLE_EXT | IR_INT64_OPS
